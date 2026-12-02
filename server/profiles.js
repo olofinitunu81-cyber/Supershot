@@ -9,6 +9,7 @@ import { WEAPONS, DEFAULT_LOADOUT } from '../shared/weapons.js';
 import { DEFAULT_AVATAR, sanitizeAvatar } from '../shared/avatar.js';
 import { levelFromXp, levelUpReward, DAILY_REWARDS } from '../shared/progression.js';
 import { missionsForDay, missionDef } from '../shared/missions.js';
+import { sanitizeAbilities } from '../shared/abilities.js';
 import { utcDayKey } from '../shared/math.js';
 
 const scrypt = promisify(scryptCb);
@@ -53,7 +54,7 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 function defaultData() {
   return {
     inventory: [],
-    loadout: { ...DEFAULT_LOADOUT },
+    loadout: { ...DEFAULT_LOADOUT, abilities: sanitizeAbilities() },
     camos: {},
     avatar: { ...DEFAULT_AVATAR },
     stats: {
@@ -78,6 +79,8 @@ export class Account {
     try { data = JSON.parse(row.data); } catch { data = {}; }
     const def = defaultData();
     this.data = { ...def, ...data, stats: { ...def.stats, ...(data.stats || {}) } };
+    this.data.loadout = { ...def.loadout, ...(this.data.loadout || {}) };
+    this.data.loadout.abilities = sanitizeAbilities(this.data.loadout.abilities);
     this.owned = new Set([...FREE_ITEMS, ...this.data.inventory]);
   }
   get level() { return levelFromXp(this.xp).level; }
@@ -131,6 +134,38 @@ export class Profiles {
     const info = this.db.q.insertAccount.run(name, null, null, 1, now, now, STARTING_CREDITS, JSON.stringify(defaultData()));
     const acc = this.get(Number(info.lastInsertRowid));
     return { account: acc, token: this.createSession(acc.id) };
+  }
+
+  /**
+   * A friend visiting this player's game (peer-to-peer edition): a temporary account built
+   * from the profile they bring along. Never written to this database; their match results
+   * are sent back to them and saved in their own game.
+   */
+  createVisitor(pv) {
+    pv = pv && typeof pv === 'object' ? pv : {};
+    this.nextVisitor = (this.nextVisitor || 0) + 1;
+    const id = -this.nextVisitor;
+    let base = String(pv.username || 'Visitor').replace(/[^A-Za-z0-9_]/g, '').slice(0, 14) || 'Visitor';
+    let name = base;
+    const taken = (n) => !!this.db.q.byName.get(n) || [...this.cache.values()].some((a) => a.username.toLowerCase() === n.toLowerCase());
+    for (let i = 2; taken(name) && i < 99; i++) name = `${base.slice(0, 13)}${i}`;
+    const data = defaultData();
+    const inv = Array.isArray(pv.inventory) ? pv.inventory.filter((x) => typeof x === 'string' && ITEMS[x]).slice(0, 400) : [];
+    data.inventory = inv.filter((x) => !FREE_ITEMS.includes(x));
+    const owned = new Set([...FREE_ITEMS, ...inv]);
+    const lo = pv.loadout && typeof pv.loadout === 'object' ? pv.loadout : {};
+    for (const slot of ['primary', 'secondary', 'melee']) {
+      const w = WEAPONS[lo[slot]];
+      if (w && w.slot === slot && owned.has(w.id)) data.loadout[slot] = w.id;
+    }
+    data.loadout.abilities = sanitizeAbilities(lo.abilities);
+    data.avatar = sanitizeAvatar(pv.avatar, owned);
+    if (pv.camos && typeof pv.camos === 'object') for (const [w, c] of Object.entries(pv.camos)) if (WEAPONS[w] && owned.has(c)) data.camos[w] = c;
+    const xp = Math.max(0, Math.min(1e9, Number(pv.xp) || 0));
+    const acc = new Account({ id, username: name, guest: 1, credits: 0, xp, created_at: Date.now(), data: JSON.stringify(data) });
+    acc.visitor = true;
+    this.cache.set(id, acc);
+    return acc;
   }
 
   /** Converts a guest account into a full account with a chosen username + password. */
@@ -191,6 +226,7 @@ export class Profiles {
   }
 
   save(acc) {
+    if (acc.visitor) return; // visitors' progress is saved in their own game
     acc.data.inventory = [...acc.owned].filter((id) => !FREE_ITEMS.includes(id));
     const s = acc.data.stats;
     this.db.q.save.run(acc.credits, acc.xp, s.kills, s.deaths, s.wins, s.matches, JSON.stringify(acc.data), acc.id);
@@ -266,6 +302,7 @@ export class Profiles {
       if (!acc.owns(id)) throw new GameError('not_owned', 'You do not own that weapon.');
       next[slot] = id;
     }
+    if (lo.abilities !== undefined) next.abilities = sanitizeAbilities(lo.abilities);
     acc.data.loadout = next;
     this.save(acc);
     return next;

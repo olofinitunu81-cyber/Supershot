@@ -6,6 +6,8 @@ import './env.js';
 import { GameServer } from '../../../server/index.js';
 import { TOUCH } from '../input.js';
 import { useSmallMatches } from './smallmatches.js';
+import { Host, join as p2pJoin, p2pSupported } from './p2p.js';
+import { S } from '../state.js';
 
 const KEY = 'supershot.local.db.v1';
 if (TOUCH) useSmallMatches(); // keep the page's mode info in step with the server
@@ -23,7 +25,7 @@ function ready(b, m) {
 }
 
 function startInline() {
-  inlineServer = new GameServer({ quiet: true, dbFile: 'local' });
+  inlineServer = new GameServer({ quiet: true, dbFile: 'local', p2p: true });
   inlineServer._startLoops();
   const sides = new Map();
   ready({
@@ -140,4 +142,22 @@ function connect() {
   return client;
 }
 
-window.__SUPERSHOT_LOCAL__ = { connect, get mode() { return mode; }, get server() { return inlineServer; } };
+// friends who join this player's room are ordinary server connections fed by WebRTC
+const host = new Host((ctlSend, rtSend, onClose) => {
+  const id = nextId++;
+  conns.set(id, { deliver(d) { if (typeof d === 'string') ctlSend(d); else rtSend(d); }, closed() { conns.delete(id); onClose(); } });
+  const go = () => backend.open(id);
+  if (backend) go(); else waiting.push(go);
+  return {
+    fromCtl(str) { if (backend && conns.has(id)) backend.send(id, str); },
+    fromRt(buf) { if (backend && conns.has(id)) backend.send(id, buf); },
+    close() { if (conns.delete(id) && backend) backend.close(id); },
+  };
+}, (st) => { S.p2pHost.value = st; });
+
+window.__SUPERSHOT_LOCAL__ = {
+  connect,
+  get mode() { return mode; },
+  get server() { return inlineServer; },
+  p2p: { supported: p2pSupported(), host: (code) => host.host(code), stop: () => host.stop(), join: p2pJoin },
+};

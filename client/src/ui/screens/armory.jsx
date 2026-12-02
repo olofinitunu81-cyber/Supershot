@@ -6,6 +6,54 @@ import { net } from '../../net.js';
 import { Panel, Btn, Tabs, StatBar, Rarity, Credits, Icon } from '../components.jsx';
 import { WEAPON_LIST, WEAPONS, statBars, CLASS_NAMES, fireInterval } from '../../../../shared/weapons.js';
 import { itemsByCat, priceFor, ITEMS } from '../../../../shared/items.js';
+import { ABILITIES, ABILITY_LIST, sanitizeAbilities } from '../../../../shared/abilities.js';
+import { keyLabel } from '../../settings.js';
+import { TOUCH } from '../../input.js';
+import { audio } from '../../engine/audio.js';
+
+function AbilityPicker() {
+  const p = S.profile.value;
+  const cur = sanitizeAbilities(p.loadout.abilities);
+  const [slot, setSlot] = useState(0);
+  const keys = S.settings.value.keys;
+  const keyOf = (i) => (TOUCH ? `SLOT ${i + 1}` : keyLabel(keys[`ability${i + 1}`]));
+  const pick = (id) => {
+    const next = [...cur];
+    const other = next.indexOf(id);
+    if (other >= 0) next[other] = next[slot];
+    next[slot] = id;
+    net.send({ t: 'loadout.set', loadout: { abilities: next } });
+    audio.ui('uiClick');
+    setSlot((slot + 1) % 3);
+  };
+  return (
+    <div class="ability-picker">
+      <div class="ab-slots">
+        {cur.map((id, i) => {
+          const d = ABILITIES[id];
+          return (
+            <button key={i} class={`ab-slot ${slot === i ? 'active' : ''}`} style={{ '--ac': d.color }} onClick={() => setSlot(i)}>
+              <span class="ab-key">{keyOf(i)}</span><b>{d.name}</b><small>{d.cd}s COOLDOWN</small>
+            </button>
+          );
+        })}
+      </div>
+      <p class="muted ab-help">Pick a slot, then choose an ability for it. Abilities recharge on their own and are ready whenever you respawn.</p>
+      <div class="ab-list">
+        {ABILITY_LIST.map((d) => {
+          const at = cur.indexOf(d.id);
+          return (
+            <button key={d.id} class={`ab-card ${at === slot ? 'equipped' : ''}`} style={{ '--ac': d.color }} onClick={() => pick(d.id)}>
+              <div class="ab-card-head"><b>{d.name}</b>{at >= 0 && <span class="tag owned">{keyOf(at)}</span>}</div>
+              <p>{d.desc}</p>
+              <small>{d.cd}s cooldown</small>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 const SLOTS = [
   { id: 'primary', label: 'PRIMARY', icon: 'gun' },
@@ -114,8 +162,8 @@ export function ArmoryPanel() {
   const [slot, setSlot] = useState('primary');
   const [sel, setSel] = useState(p.loadout.primary);
   const list = WEAPON_LIST.filter((w) => w.slot === slot);
-  useEffect(() => { setSel(p.loadout[slot]); }, [slot]);
-  const def = WEAPONS[sel] || list[0];
+  useEffect(() => { if (slot !== 'abilities') setSel(p.loadout[slot]); }, [slot]);
+  const def = WEAPONS[sel] || list[0] || WEAPONS[p.loadout.primary];
   const buy = (id) => net.send({ t: 'shop.buy', item: id });
   return (
     <Panel title="ARMORY" sub="BUILD YOUR LOADOUT" onClose={() => app.closePanel()} wide>
@@ -128,7 +176,11 @@ export function ArmoryPanel() {
             </button>
           );
         })}
+        <button class={`lo-slot ${slot === 'abilities' ? 'active' : ''}`} onClick={() => setSlot('abilities')}>
+          <span class="lo-label">ABILITIES</span><b>{sanitizeAbilities(p.loadout.abilities).map((id) => ABILITIES[id].short).join(' · ')}</b><small>3 EQUIPPED</small>
+        </button>
       </div>
+      {slot === 'abilities' ? <AbilityPicker /> : (
       <div class="armory-grid">
         <div class="weapon-list">
           {list.map((w) => {
@@ -146,6 +198,7 @@ export function ArmoryPanel() {
         </div>
         <WeaponDetail def={def} onBuy={buy} />
       </div>
+      )}
     </Panel>
   );
 }

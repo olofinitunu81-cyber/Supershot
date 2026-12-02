@@ -22,7 +22,24 @@ class Net {
   connect() {
     this.manualClose = false;
     const local = typeof window !== 'undefined' && window.__SUPERSHOT_LOCAL__;
-    const ws = local ? local.connect() : new WebSocket(this.url());
+    this._attach(local ? local.connect() : new WebSocket(this.url()));
+  }
+
+  /**
+   * Moves the session to another server: a friend's game reached peer-to-peer (`sock` is an
+   * open WebSocket-shaped connection) or, with no arguments, back to our own server.
+   */
+  switchTo(sock, remote) {
+    const old = this.ws;
+    if (old) { old.onclose = null; old.onmessage = null; old.onopen = null; try { old.close(); } catch { /* gone */ } }
+    this.ws = null;
+    this.ready = false;
+    this.remote = sock ? remote : null;
+    this.manualClose = false;
+    if (sock) this._attach(sock); else this.connect();
+  }
+
+  _attach(ws) {
     ws.binaryType = 'arraybuffer';
     this.ws = ws;
     ws.onopen = () => {
@@ -30,6 +47,7 @@ class Net {
       this.emit('open');
       this._ping();
     };
+    if (ws.readyState === 1) setTimeout(() => { if (this.ws === ws && ws.onopen) ws.onopen(); }, 0);
     ws.onmessage = (ev) => {
       if (typeof ev.data === 'string') {
         let m;
@@ -51,7 +69,17 @@ class Net {
       }
     };
     ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
       this.ready = false;
+      if (this.remote) {
+        // the friend's game went away: fall back to our own server
+        const r = this.remote;
+        this.remote = null;
+        this.emit('close', ev);
+        this.emit('remote.lost', r);
+        if (!this.manualClose) setTimeout(() => this.connect(), 200);
+        return;
+      }
       this.emit('close', ev);
       if (this.manualClose) return;
       const delay = Math.min(8000, 600 * 2 ** this.retry++);

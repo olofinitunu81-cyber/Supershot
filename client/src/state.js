@@ -3,6 +3,8 @@ import { signal } from '@preact/signals';
 import { loadSettings, saveSettings } from './settings.js';
 
 export const S = {
+  p2pHost: signal(null), // { hosting: code, status, guests, error } while this player hosts friends
+  p2pJoin: signal(null), // { code, status: 'connecting' | 'connected' } while playing in a friend's game
   conn: signal('connecting'),
   screen: signal('boot'),
   panel: signal(null),

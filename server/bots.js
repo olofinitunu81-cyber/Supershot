@@ -17,17 +17,20 @@ const PRIMARIES = ['vx9', 'vx9', 'ar77', 'k3', 'tempest', 'helix', 'wasp', 'wasp
 const SECONDARIES = ['sidekick', 'sidekick', 'judge', 'hornet'];
 const MELEES = ['knife', 'karambit', 'daggers', 'machete', 'katana', 'tomahawk', 'axe', 'plasma', 'nano', 'reaper'];
 
+const BOT_ABILITIES = ['surge', 'skyhop', 'frag', 'patch', 'overdrive'];
+
 export function randomBotLoadout(rng) {
   const p = (a) => a[Math.floor(rng() * a.length) % a.length];
-  return { primary: p(PRIMARIES), secondary: p(SECONDARIES), melee: p(MELEES) };
+  const ab = [...BOT_ABILITIES].sort(() => rng() - 0.5).slice(0, 3);
+  return { primary: p(PRIMARIES), secondary: p(SECONDARIES), melee: p(MELEES), abilities: ab };
 }
 
 // minErr: aim sway that never goes away (bots keep missing some shots); burst/pause: seconds of
 // trigger time and breathers; dmg: multiplier on damage dealt to human players
 const DIFF = {
-  easy: { react: 0.9, turn: 2.2, aimErr: 0.16, errDecay: 0.6, minErr: 0.075, fireCone: 0.05, view: 70, headChance: 0.03, strafe: 0.45, burst: [0.3, 0.6], pause: [0.7, 1.2], dmg: 0.5 },
-  normal: { react: 0.6, turn: 3.4, aimErr: 0.12, errDecay: 1.0, minErr: 0.05, fireCone: 0.04, view: 85, headChance: 0.08, strafe: 0.65, burst: [0.4, 0.8], pause: [0.45, 0.85], dmg: 0.7 },
-  hard: { react: 0.32, turn: 6.5, aimErr: 0.07, errDecay: 2.2, minErr: 0.024, fireCone: 0.032, view: 105, headChance: 0.3, strafe: 0.95, burst: [0.7, 1.3], pause: [0.2, 0.45], dmg: 1 },
+  easy: { abilityRate: 0.45, react: 0.9, turn: 2.2, aimErr: 0.16, errDecay: 0.6, minErr: 0.075, fireCone: 0.05, view: 70, headChance: 0.03, strafe: 0.45, burst: [0.3, 0.6], pause: [0.7, 1.2], dmg: 0.5 },
+  normal: { abilityRate: 0.75, react: 0.6, turn: 3.4, aimErr: 0.12, errDecay: 1.0, minErr: 0.05, fireCone: 0.04, view: 85, headChance: 0.08, strafe: 0.65, burst: [0.4, 0.8], pause: [0.45, 0.85], dmg: 0.7 },
+  hard: { abilityRate: 1.2, react: 0.32, turn: 6.5, aimErr: 0.07, errDecay: 2.2, minErr: 0.024, fireCone: 0.032, view: 105, headChance: 0.3, strafe: 0.95, burst: [0.7, 1.3], pause: [0.2, 0.45], dmg: 1 },
 };
 
 export class BotBrain {
@@ -278,6 +281,20 @@ export class BotBrain {
       }
       // don't stand still when sniping close targets
       if (slotDef.cls === 'SNIPER' && dist < 7 && s.slots[1].mag > 0) this.slot = 1;
+      // abilities: dodge with a surge, frag at mid range, heal when hurt, hop sometimes
+      if (reacted && now > (this.abilityAt || 0)) {
+        this.abilityAt = now + (2.5 + this.rng() * 4) / this.d.abilityRate;
+        const opts = [];
+        for (let i = 0; i < 3; i++) {
+          if (s['abCd' + i] > 0) continue;
+          const id = s.ab && s.ab[i];
+          if (id === 'frag' && dist > 7 && dist < 26) opts.push(i);
+          else if (id === 'surge' || id === 'overdrive') opts.push(i);
+          else if (id === 'patch' && me.health < 60) opts.push(i);
+          else if (id === 'skyhop' && this.rng() < 0.35 && this._safeAround()) opts.push(i);
+        }
+        if (opts.length) inp.buttons |= 256 << opts[Math.floor(this.rng() * opts.length)];
+      }
     } else {
       // no target: hunt last seen position, else roam
       if (this.slot !== 0 && s.slots[0].mag + s.slots[0].reserve > 0) this.slot = 0;
@@ -330,6 +347,21 @@ export class BotBrain {
       }
     }
 
+    // boxed in during a fight (drops or walls on both sides): reposition along the nav graph
+    if (!moveDir && t && s.onGround) {
+      if (!this.path || this.pathIdx >= this.path.length || now > this.repathAt) {
+        const n = this._pickRoamGoal();
+        if (n) { this.goal = { x: n.x, y: n.y, z: n.z }; this._pathTo(n.x, n.y, n.z); }
+      }
+      moveDir = this._followPath(inp);
+    }
+    // nothing to do or no route: wander instead of standing still
+    if (!moveDir && !t && s.onGround) {
+      this.idleT = (this.idleT || 0) + dt;
+      if (this.idleT > 0.8) { this.idleT = 0; this.unstickDir = this._freeDir(); this.unstickUntil = now + 0.9; this.repathAt = now; }
+    } else this.idleT = 0;
+    if (now < (this.unstickUntil || 0) && this.unstickDir) moveDir = this.unstickDir;
+
     if (moveDir) {
       // world dir → local input relative to current yaw
       const sy = Math.sin(this.yaw), cy = Math.cos(this.yaw);
@@ -343,11 +375,44 @@ export class BotBrain {
     this.lastX = s.x; this.lastZ = s.z;
     if (moveDir && moved < 0.02 && s.onGround) {
       this.stuckT += dt;
-      if (this.stuckT > 0.6 && this.jumpCd <= 0) { inp.buttons |= BTN.JUMP; this.jumpCd = 0.8; }
-      if (this.stuckT > 1.5) { this.stuckT = 0; this.path = null; this.goal = null; this.strafeDir *= -1; }
-    } else this.stuckT = Math.max(0, this.stuckT - dt * 2);
+      this.stuckTotal = (this.stuckTotal || 0) + dt;
+      if (this.stuckT > 0.5 && this.jumpCd <= 0) { inp.buttons |= BTN.JUMP; this.jumpCd = 0.7; }
+      if (this.stuckT > 1.1) {
+        this.stuckT = 0; this.path = null; this.goal = null; this.strafeDir *= -1;
+        this.unstickDir = this._freeDir(); this.unstickUntil = now + 0.8;
+      }
+      if (this.stuckTotal > 5) this._rescue();
+    } else {
+      this.stuckT = Math.max(0, this.stuckT - dt * 2);
+      if (moved > 0.05) this.stuckTotal = Math.max(0, (this.stuckTotal || 0) - dt);
+    }
 
     return inp;
+  }
+
+  /** A direction that is open (no wall right ahead) and has safe ground, or null. */
+  _freeDir() {
+    const s = this.mp.sim;
+    const w = this.match.world;
+    const start = Math.floor(this.rng() * 8);
+    for (let k = 0; k < 8; k++) {
+      const a = ((start + k) % 8) * (Math.PI / 4);
+      const dx = Math.cos(a), dz = Math.sin(a);
+      if (w.raycast(s.x, s.y + 0.5, s.z, dx, 0, dz, 1.3, true)) continue;
+      if (!this._safeAhead(dx, dz)) continue;
+      return [dx, dz, 2];
+    }
+    return null;
+  }
+
+  /** Last resort for a bot wedged in geometry: put it back on the nearest walkable node. */
+  _rescue() {
+    const s = this.mp.sim;
+    const n = this.match.nav.nearest(s.x, s.y, s.z, 10);
+    this.stuckTotal = 0;
+    if (!n) return;
+    Object.assign(s, { x: n.x, y: n.y, z: n.z, vx: 0, vy: 0, vz: 0 });
+    this.path = null; this.goal = null;
   }
 
   _safeAround() {

@@ -3,6 +3,7 @@
 export const KEY_ACTIONS = [
   ['forward', 'Move forward'], ['back', 'Move back'], ['left', 'Strafe left'], ['right', 'Strafe right'],
   ['jump', 'Jump'], ['crouch', 'Crouch / slide'], ['sprint', 'Sprint'], ['fire', 'Fire'], ['ads', 'Aim down sights'],
+  ['ability1', 'Ability 1'], ['ability2', 'Ability 2'], ['ability3', 'Ability 3'],
   ['reload', 'Reload'], ['melee', 'Quick melee'], ['inspect', 'Inspect weapon'], ['primary', 'Primary weapon'],
   ['secondary', 'Secondary weapon'], ['meleeSlot', 'Melee weapon'], ['scoreboard', 'Scoreboard'], ['chat', 'Chat'],
   ['teamChat', 'Team chat'], ['interact', 'Interact (lobby)'],
@@ -12,6 +13,7 @@ export const DEFAULT_KEYS = {
   forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD', jump: 'Space', crouch: 'KeyC', sprint: 'ShiftLeft',
   fire: 'Mouse0', ads: 'Mouse2', reload: 'KeyR', melee: 'KeyV', inspect: 'KeyF', primary: 'Digit1',
   secondary: 'Digit2', meleeSlot: 'Digit3', scoreboard: 'Tab', chat: 'Enter', teamChat: 'KeyY', interact: 'KeyE',
+  ability1: 'KeyQ', ability2: 'KeyE', ability3: 'KeyX',
 };
 
 export const QUALITY_PRESETS = {

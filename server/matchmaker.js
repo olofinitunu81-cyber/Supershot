@@ -77,7 +77,8 @@ export class Matchmaker {
   }
 
   _pickMap(mode) {
-    const ids = MAP_IDS.filter((id) => getMap(id).modes.includes(mode) && id !== this.lastMap[mode]);
+    const mapMode = MODES[mode] && MODES[mode].ladder ? 'ffa' : mode;
+    const ids = MAP_IDS.filter((id) => getMap(id).modes.includes(mapMode) && id !== this.lastMap[mode]);
     const pool = ids.length ? ids : MAP_IDS;
     const id = pool[Math.floor(Math.random() * pool.length)];
     this.lastMap[mode] = id;
@@ -161,7 +162,7 @@ export class Matchmaker {
       if (['easy', 'normal', 'hard'].includes(s.botDifficulty)) out.botDifficulty = s.botDifficulty;
       if (Number.isFinite(s.maxPlayers)) out.maxPlayers = Math.max(2, Math.min(12, Math.round(s.maxPlayers)));
     }
-    if (out.map !== 'random' && !getMap(out.map).modes.includes(out.mode)) out.map = 'random';
+    if (out.map !== 'random' && !getMap(out.map).modes.includes(MODES[out.mode].ladder ? 'ffa' : out.mode)) out.map = 'random';
     return out;
   }
 
@@ -323,6 +324,7 @@ export class Matchmaker {
         you: {
           pid: r.mp.pid, place: r.place, won: r.won, credits: r.summary.credits, xp: r.summary.xp, lines: r.summary.lines,
           levelBefore: lv.levelBefore, levelAfter: lv.levelAfter, levelBonus: lv.levelBonus,
+          summary: acc.visitor ? r.summary : undefined,
         },
         profile: profiles.profileView(acc),
       });

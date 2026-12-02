@@ -85,6 +85,7 @@ export class GameServer {
     this.matchmaker = new Matchmaker(this);
     this.staticCache = new Map();
     this.quiet = !!opts.quiet;
+    this.p2p = !!opts.p2p; // single-file edition: friends visit over peer-to-peer
   }
 
   log(...a) {
@@ -320,6 +321,10 @@ export class GameServer {
         case 'register': return done(this.profiles.register(m.username, m.password));
         case 'login': return done(this.profiles.login(m.username, m.password));
         case 'guest': return done(Promise.resolve(this.profiles.createGuest()));
+        case 'p2p.join':
+          if (!this.p2p) return;
+          this._authed(client, this.profiles.createVisitor(m.profile), 'visitor');
+          return;
         default: return;
       }
     }
@@ -341,6 +346,23 @@ export class GameServer {
           .finally(() => { client.authBusy = false; });
         return;
       case 'profile.get': return sendProfile();
+      case 'p2p.rewards': {
+        // results this player earned in a friend's game (their own save, so trusted like it)
+        if (!this.p2p || acc.visitor || !Array.isArray(m.list)) return;
+        const n = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+        for (const r of m.list.slice(0, 20)) {
+          if (!r || typeof r !== 'object') continue;
+          P.applyMatch(acc, {
+            credits: n(r.credits, 5000), xp: n(r.xp, 20000), kills: n(r.kills, 500), deaths: n(r.deaths, 500), assists: n(r.assists, 500),
+            headshots: n(r.headshots, 500), damage: n(r.damage, 100000), meleeKills: n(r.meleeKills, 500), playtime: n(r.playtime, 7200),
+            bestStreak: n(r.bestStreak, 500), completed: !!r.completed, won: !!r.won, mode: String(r.mode || ''),
+            weaponKills: {}, missionStats: r.missionStats && typeof r.missionStats === 'object' ? Object.fromEntries(Object.entries(r.missionStats).slice(0, 40).map(([k, v]) => [String(k), n(v, 1000)])) : {},
+          });
+        }
+        P.save(acc);
+        client.send({ t: 'notify', text: 'Rewards from your friend\'s game were added to your profile.' });
+        return sendProfile();
+      }
       case 'shop.buy': {
         const r = P.buy(acc, m.item);
         client.send({ t: 'shop.ok', item: r.item, price: r.price });
@@ -369,6 +391,12 @@ export class GameServer {
         return;
       }
       case 'friends.get': return this.social.sendFriends(client);
+      case 'friend.request': case 'friend.accept': case 'friend.decline': case 'friend.remove': case 'party.invite':
+        if (acc.visitor) { client.send({ t: 'err', code: 'visitor', msg: 'Friends and parties are available in your own game.' }); return; }
+        break;
+      default: break;
+    }
+    switch (m.t) {
       case 'friend.request': this.social.request(client, m.name); client.send({ t: 'ok', ctx: 'friend.request' }); return;
       case 'friend.accept': this.social.accept(client, m.id | 0); return;
       case 'friend.decline': this.social.decline(client, m.id | 0); return;

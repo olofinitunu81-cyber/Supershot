@@ -1,5 +1,6 @@
 // In-match HUD (direct DOM for zero-overhead per-frame updates).
 import { WEAPONS, weaponByIndex, CLASS_NAMES } from '../../../shared/weapons.js';
+import { ABILITIES } from '../../../shared/abilities.js';
 import { TEAM_NAMES, NO_TEAM } from '../../../shared/config.js';
 import { formatTime } from '../../../shared/math.js';
 import { S } from '../state.js';
@@ -14,6 +15,7 @@ export class HUD {
     el.innerHTML = `
       <div class="hud-vignette"></div>
       <div class="hud-dmg-flash"></div>
+      <div class="hud-heal"></div>
       <div class="hud-scope"><div class="scope-ring"></div><div class="scope-h"></div><div class="scope-v"></div></div>
       <div class="hud-top">
         <div class="hud-team hud-team-a"><div class="tname"></div><div class="tscore">0</div><div class="tbar"><i></i></div></div>
@@ -37,6 +39,7 @@ export class HUD {
         <div class="hud-health"><div class="hp-label">HP</div><div class="hp-num">100</div><div class="hp-bar"><i></i><b></b></div></div>
       </div>
       <div class="hud-bottom-right">
+        <div class="hud-abilities">${[0, 1, 2].map((i) => `<div class="ab a${i}"><i class="cd"></i><b class="key"></b><span class="nm"></span><em class="t"></em></div>`).join('')}</div>
         <div class="hud-slots"><div class="slot s0"><b>1</b><span></span></div><div class="slot s1"><b>2</b><span></span></div><div class="slot s2"><b>3</b><span></span></div></div>
         <div class="hud-ammo"><div class="wname"></div><div class="ammo-row"><span class="mag">30</span><span class="sep">/</span><span class="res">120</span></div><div class="reload-bar"><i></i></div></div>
       </div>
@@ -55,6 +58,7 @@ export class HUD {
       dmgind: $('.hud-dmgind'), numbers: $('.hud-numbers'), announce: $('.hud-announce'), banner: $('.hud-banner'),
       countdown: $('.hud-countdown'), protect: $('.hud-protect'), chatLines: $('.chat-lines'), chatInput: $('.chat-input'),
       hpNum: $('.hp-num'), hpBar: $('.hp-bar i'), hpGhost: $('.hp-bar b'), health: $('.hud-health'),
+      abs: [$('.a0'), $('.a1'), $('.a2')],
       slots: [$('.s0'), $('.s1'), $('.s2')], wname: $('.wname'), mag: $('.mag'), res: $('.res'), reload: $('.reload-bar i'), ammo: $('.hud-ammo'),
       death: $('.hud-death'), deathBy: $('.death-by'), deathWeapon: $('.death-weapon'), deathTimer: $('.death-timer'),
       board: $('.hud-scoreboard'), hint: $('.hud-hint'),
@@ -85,6 +89,13 @@ export class HUD {
   }
 
   // ───────────── per frame ─────────────
+  healFlash() {
+    const h = this.$('.hud-heal');
+    h.classList.add('on');
+    clearTimeout(this.healTimer);
+    this.healTimer = setTimeout(() => h.classList.remove('on'), 1600);
+  }
+
   frame(dt, st) {
     // st: { hp, mag, reserve, def, slot, slots, reloadP, spreadPx, scoped, adsT, phase, phaseTime, fps, ping, protect, alive, sprint }
     this.set('hp', Math.ceil(st.hp), (v) => {
@@ -115,6 +126,25 @@ export class HUD {
       if (v >= 0) this.r.reload.style.transform = `scaleX(${v / 50})`;
     });
     this.set('slot', st.slot, (v) => this.r.slots.forEach((s, i) => s.classList.toggle('active', i === v)));
+    this.set('overdrive', !!st.overdrive, (v) => this.r.vignette.classList.toggle('overdrive', v));
+    // abilities: name, key, cooldown sweep
+    if (st.abilities) {
+      this.set('abids', st.abilities.map((a) => a.id).join(',') + st.abKeys.join(','), () => st.abilities.forEach((a, i) => {
+        const d = ABILITIES[a.id], el = this.r.abs[i];
+        el.querySelector('.nm').textContent = d ? d.name : '';
+        el.querySelector('.key').textContent = st.abKeys[i] || '';
+        el.style.setProperty('--ac', d ? d.color : '#19e6ff');
+      }));
+      st.abilities.forEach((a, i) => {
+        const d = ABILITIES[a.id];
+        this.set(`abcd${i}`, Math.ceil(a.cd * 10), () => {
+          const el = this.r.abs[i];
+          el.classList.toggle('ready', a.cd <= 0);
+          el.querySelector('.t').textContent = a.cd > 0 ? Math.ceil(a.cd) : '';
+          el.style.setProperty('--p', d && a.cd > 0 ? Math.min(1, a.cd / d.cd) : 0);
+        });
+      });
+    }
     this.set('slotnames', st.slots.map((s) => s.id).join(','), () => st.slots.forEach((s, i) => { this.r.slots[i].querySelector('span').textContent = WEAPONS[s.id].short; }));
     // crosshair
     const showCross = st.alive && !st.scoped && !(st.adsT > 0.6 && def && def.kind === 'gun') && !st.sprint;

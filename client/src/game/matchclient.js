@@ -1,11 +1,11 @@
 // Client-side match: prediction + reconciliation of the local player,
 // interpolation of remote players, effects, audio and HUD wiring.
 import * as THREE from 'three';
-import { TICK_DT, INTERP_DELAY_MS, BTN, MODES, PLAYER, NO_TEAM, TEAM_COLORS } from '../../../shared/config.js';
+import { TICK_DT, INTERP_DELAY_MS, BTN, MODES, PLAYER, NO_TEAM, TEAM_COLORS, GUN_LADDER } from '../../../shared/config.js';
 import { getMap } from '../../../shared/maps/index.js';
 import { CollisionWorld, eyeHeight, stepProjectile } from '../../../shared/physics.js';
-import { createPlayerState, simulateTick, shotDirections, shotSeed, seedBaseFor, computeSpread, currentDef, RECON_FLOATS } from '../../../shared/sim.js';
-import { WEAPONS, weaponByIndex, fireInterval } from '../../../shared/weapons.js';
+import { createPlayerState, simulateTick, shotDirections, shotSeed, seedBaseFor, computeSpread, currentDef, RECON_FLOATS, refillAmmo } from '../../../shared/sim.js';
+import { WEAPONS, WEAPON_LIST, weaponByIndex, fireInterval } from '../../../shared/weapons.js';
 import { hashInts } from '../../../shared/rng.js';
 import { rayPlayer } from '../../../shared/hitbox.js';
 import { Writer, encodeInputs, decodeSnapshot, decodeShots, MSG_SNAPSHOT, MSG_SHOTS, RF } from '../../../shared/protocol.js';
@@ -13,6 +13,12 @@ import { DEG, wrapAngle, dirFromAngles } from '../../../shared/math.js';
 import { buildMapScene } from '../engine/mapbuilder.js';
 import { Effects } from '../engine/effects.js';
 import { Avatar } from '../engine/avatar.js';
+import { buildWeaponModel } from '../engine/weaponmodels.js';
+import { radialGlowTexture } from '../engine/textures.js';
+import { ABILITIES, FRAG_INDEX, PULSE_TIME } from '../../../shared/abilities.js';
+import { keyLabel } from '../settings.js';
+import { TOUCH } from '../input.js';
+import { touch } from '../touch.js';
 import { audio } from '../engine/audio.js';
 import { Viewmodel } from './viewmodel.js';
 import { HUD } from './hud.js';
@@ -69,6 +75,7 @@ class RemotePlayer {
   push(t, o) {
     this.buf.push({ t, ...o });
     if (this.buf.length > 40) this.buf.shift();
+    this.lastSeenAt = performance.now();
   }
 
   sample(rt) {
@@ -79,8 +86,10 @@ class RemotePlayer {
       if (b[i].t <= rt) {
         const a = b[i], n = b[i + 1];
         if (!n) {
-          const ex = Math.min(0.15, (rt - a.t) / 1000);
-          return { ...a, x: a.x + a.vx * ex, y: a.y + (a.flags & RF.GROUND ? 0 : a.vy * ex), z: a.z + a.vz * ex };
+          // no newer data yet: keep moving along the last velocity (fading out) instead of stopping dead
+          const late = (rt - a.t) / 1000;
+          const ex = Math.min(late, 0.12) + Math.max(0, Math.min(late, 0.4) - 0.12) * 0.5;
+          return { ...a, x: a.x + a.vx * ex, y: a.y + (a.flags & RF.GROUND ? 0 : a.vy * Math.min(late, 0.12)), z: a.z + a.vz * ex };
         }
         const k = (rt - a.t) / Math.max(1, n.t - a.t);
         if (!(n.flags & RF.ALIVE) || !(a.flags & RF.ALIVE) || Math.hypot(n.x - a.x, n.z - a.z) > 6) return { ...n };
@@ -100,16 +109,30 @@ class RemotePlayer {
     const s = this.sample(rt);
     if (!s) return;
     this.state = s;
-    const alive = !!(s.flags & RF.ALIVE);
+    // the server stopped sending this player (left or replaced): don't leave a frozen ghost
+    const stale = performance.now() - (this.lastSeenAt || 0) > 2500;
+    const alive = !!(s.flags & RF.ALIVE) && !stale;
     const av = this.avatar;
     if (alive !== this.alive) {
       this.alive = alive;
       av.root.visible = alive && !this.dying;
+      this.ex = 0; this.ey = 0; this.ez = 0; this.shown = null;
     }
     if (!alive) return;
     this.dying = false;
     av.root.visible = true;
-    av.root.position.set(s.x, s.y, s.z);
+    // ease corrections (a late snapshot after extrapolating) instead of snapping
+    if (this.shown) {
+      const dx = this.shown.x - s.x, dy = this.shown.y - s.y, dz = this.shown.z - s.z;
+      const err = Math.hypot(dx - this.ex, dz - this.ez);
+      const expected = Math.hypot(s.vx, s.vz) * dt * 2 + 0.08;
+      if (err > expected && err < 4) { this.ex = dx; this.ey = dy; this.ez = dz; }
+      else if (err >= 4) { this.ex = 0; this.ey = 0; this.ez = 0; }
+    }
+    const decay = Math.exp(-dt * 10);
+    this.ex = (this.ex || 0) * decay; this.ey = (this.ey || 0) * decay; this.ez = (this.ez || 0) * decay;
+    av.root.position.set(s.x + this.ex, s.y + this.ey, s.z + this.ez);
+    this.shown = { x: av.root.position.x, y: av.root.position.y, z: av.root.position.z };
     av.root.rotation.y = s.yaw;
     if (s.weapon !== this.weaponIdx) {
       this.weaponIdx = s.weapon;
@@ -129,6 +152,14 @@ class RemotePlayer {
       slide: !!(s.flags & RF.SLIDE), pitch: s.pitch, ads: !!(s.flags & RF.ADS), reloading, swing: s.swing,
       sprint: !!(s.flags & RF.SPRINT),
     });
+    // PULSE ability: enemies glow through walls
+    const reveal = !this.ally && (this.mc.revealUntil || 0) > performance.now();
+    if (reveal && !this.mark) {
+      this.mark = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialGlowTexture(), color: new THREE.Color('#ff2fa6').multiplyScalar(2), depthTest: false, depthWrite: false, transparent: true, blending: THREE.AdditiveBlending }));
+      this.mark.position.y = 1.1; this.mark.scale.set(1.3, 2.4, 1); this.mark.renderOrder = 30;
+      av.root.add(this.mark);
+    }
+    if (this.mark) this.mark.visible = reveal;
     // spawn protection shimmer
     const prot = !!(s.flags & RF.PROTECT);
     if (prot !== this.prot) {
@@ -260,6 +291,7 @@ export class MatchClient {
       sound: (p, name, def, arg) => this._localSound(name, def, arg),
       move: (p, ev) => this._localMove(ev),
       fall: () => {},
+      ability: (p, id) => this._localAbility(id),
     };
     this.replayCtx = { world: this.world, map: this.map, dt: TICK_DT, frozen: false, hooks: null };
     this.freshCtx = { world: this.world, map: this.map, dt: TICK_DT, frozen: false, hooks: this.hooks };
@@ -278,13 +310,31 @@ export class MatchClient {
       net.on('pleave', (m) => { const p = this.players.get(m.pid); if (p) { if (!p.info.bot && m.reason !== 'replaced') this.hud.notice(`${p.info.name} left`); p.dispose(); this.players.delete(m.pid); } }),
       net.on('chat', (m) => this.hud.addChat(m)),
       net.on('match.end', (m) => this._end(m)),
+      net.on('ab', (m) => this._remoteAbility(m)),
+      net.on('gg', (m) => this._gunGame(m)),
     ];
     this.unInput = input.on((type, code) => this._key(type, code));
     this.pingTimer = setInterval(() => net.send({ t: 'ping', ms: Math.round(net.rtt) }), 2000);
     S.match.value = { ...info, scores: info.scores };
     this.vm.setWeapon(this.loadout.primary, 0.01);
     this.applySettings(S.settings.value);
+    this._warmup();
     this.app.audioMatchStart?.();
+  }
+
+  /** Compiles every weapon and effect shader during loading so nothing hitches mid-fight
+   *  (first appearance of a new gun on a bot used to stall phones for a moment). */
+  _warmup() {
+    const g = new THREE.Group();
+    g.position.set(this.camera.position.x, this.camera.position.y - 50, this.camera.position.z);
+    for (const w of WEAPON_LIST) g.add(buildWeaponModel(w.id));
+    g.add(buildWeaponModel('vx9', 'camo_galaxy'));
+    this.scene.add(g);
+    try {
+      this.engine.renderer.compile(this.scene, this.camera);
+      if (this.vm && this.vm.scene) this.engine.renderer.compile(this.vm.scene, this.vm.camera);
+    } catch { /* compile is best-effort */ }
+    this.scene.remove(g);
   }
 
   _addPlayer(info) {
@@ -331,6 +381,9 @@ export class MatchClient {
     if (s.toggleAds ? this.adsToggle && locked : a('ads')) buttons |= BTN.ADS;
     if (a('reload')) buttons |= BTN.RELOAD;
     if (a('melee')) buttons |= BTN.MELEE;
+    if (a('ability1')) buttons |= BTN.AB1;
+    if (a('ability2')) buttons |= BTN.AB2;
+    if (a('ability3')) buttons |= BTN.AB3;
     if (!this.pred.alive) { mx = 0; mz = 0; }
     return { seq: 0, mx, mz, yaw: this.yaw, pitch: this.pitch, buttons, slot: this.slotWanted, viewTime: this.renderTime() };
   }
@@ -340,7 +393,7 @@ export class MatchClient {
   }
 
   renderTime() {
-    return Math.max(0, this.serverNow() - INTERP_DELAY_MS);
+    return Math.max(0, this.serverNow() - (this.interpDelay || INTERP_DELAY_MS));
   }
 
   // ───────────── frame ─────────────
@@ -408,7 +461,10 @@ export class MatchClient {
     const hfov = s.fov * DEG;
     const vfov = 2 * Math.atan(Math.tan(hfov / 2) / cam.aspect) / DEG;
     const sprintF = p.sprinting ? 1.06 : p.sliding ? 1.08 : 1;
-    const targetFov = vfov * zoomF * sprintF;
+    // speed feel: wider view while dashing / slide-hopping fast, plus a punch on SURGE
+    const fast = Math.max(0, Math.min(1, (Math.hypot(p.vx, p.vz) - 9) / 6));
+    this.fovKick = (this.fovKick || 0) * Math.exp(-dt * 5);
+    const targetFov = vfov * zoomF * sprintF * (1 + fast * 0.05) + this.fovKick;
     cam.fov += (targetFov - cam.fov) * (1 - Math.exp(-dt * 18));
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
@@ -457,7 +513,11 @@ export class MatchClient {
       hp: this.health, mag: slot.mag, reserve: slot.reserve, def, slot: p.slot, slots: p.slots, reloadP,
       spreadPx: s.crosshairDynamic ? Math.max(4, spreadPx) : 8, scoped, adsT: p.adsT, phase: this.phase, phaseTime,
       fps: this.engine.fps, ping: net.rtt, protect: this.protect, alive: p.alive, sprint: p.sprinting,
+      abilities: (p.ab || []).map((id, i) => ({ id, cd: p['abCd' + i] || 0 })),
+      abKeys: TOUCH ? ['', '', ''] : ['ability1', 'ability2', 'ability3'].map((k) => keyLabel(s.keys[k])),
+      overdrive: p.odT > 0,
     });
+    if (TOUCH) touch.setAbilities(p.ab || [], [p.abCd0, p.abCd1, p.abCd2]);
     input.endFrame();
   }
 
@@ -491,6 +551,12 @@ export class MatchClient {
   _snapshot(r) {
     const snap = decodeSnapshot(r);
     const now = performance.now();
+    // adaptive interpolation buffer: uneven snapshot arrival (busy device, Wi-Fi) → render further back
+    const gap = this.lastSnapAt ? now - this.lastSnapAt : 33;
+    this.lastSnapAt = now;
+    this.snapJitter = (this.snapJitter ?? 8) * 0.93 + Math.min(200, Math.abs(gap - 1000 / 30)) * 0.07;
+    const wantDelay = Math.min(230, Math.max(INTERP_DELAY_MS - 15, 45 + this.snapJitter * 3));
+    this.interpDelay = (this.interpDelay || INTERP_DELAY_MS) + (wantDelay - (this.interpDelay || INTERP_DELAY_MS)) * (wantDelay > (this.interpDelay || 0) ? 0.25 : 0.01);
     const sample = snap.time - now;
     if (this.serverOffset === null) this.serverOffset = sample;
     else if (sample > this.serverOffset) this.serverOffset += (sample - this.serverOffset) * 0.5;
@@ -642,6 +708,45 @@ export class MatchClient {
         break;
       default: break;
     }
+  }
+
+  _localAbility(id) {
+    const p = this.pred;
+    const feet = new THREE.Vector3(p.x, p.y + 0.1, p.z);
+    if (id === 'surge') { audio.play('surge', { vol: 0.8 }); this.fovKick = 9; this.effects.slideDust(feet); }
+    else if (id === 'skyhop') { audio.play('skyhop', { vol: 0.8 }); this.effects.padBurst(feet); }
+    else if (id === 'frag') audio.play('throw', { vol: 0.8 });
+    else if (id === 'patch') { audio.play('heal', { vol: 0.7 }); this.hud.healFlash(); }
+    else if (id === 'overdrive') audio.play('overdrive', { vol: 0.7 });
+    else if (id === 'pulse') { audio.play('pulse', { vol: 0.8 }); this.revealUntil = performance.now() + PULSE_TIME * 1000; }
+  }
+
+  /** Gun Game: the server moved us to a new ladder weapon. */
+  _gunGame(m) {
+    const def = WEAPONS[m.w];
+    if (!def) return;
+    const p = this.pred;
+    const melee = def.kind === 'melee';
+    p.slots[0].id = m.w; p.slots[1].id = m.w; p.slots[2].id = melee ? m.w : 'knife';
+    refillAmmo(p);
+    p.slot = 0; p.switchT = 0.3; p.reloadT = 0; p.quickMelee = false;
+    this.slotWanted = 0;
+    this.vm.setWeapon(m.w, 0.3);
+    if (m.lvl > 0) {
+      this.hud.announce(`${def.name}`, 'gg', 1.6);
+      this.hud.notice(`GUN ${m.lvl + 1} OF ${GUN_LADDER.length}${melee ? ' · FINAL: KNIFE KILL WINS' : ''}`);
+      audio.ui('uiReward');
+    }
+  }
+
+  _remoteAbility(m) {
+    const rp = this.players.get(m.p);
+    if (!rp || !rp.avatar || !rp.alive) return;
+    const pos = rp.avatar.root.position;
+    const snd = { surge: 'surge', skyhop: 'skyhop', frag: 'throw', patch: 'heal', overdrive: 'overdrive', pulse: 'pulse' }[m.a];
+    if (snd) audio.play(snd, { pos, vol: 0.75, ref: 6 });
+    if (m.a === 'skyhop') this.effects.padBurst(pos.clone());
+    else if (m.a === 'surge') this.effects.slideDust(pos.clone());
   }
 
   _localMove(ev) {
@@ -858,7 +963,7 @@ export class MatchClient {
     if (this.serverProj) {
       const age = (performance.now() - this.serverProjAt) / 1000;
       for (const pr of this.serverProj) {
-        if (pr.owner === this.selfPid) continue;
+        if (pr.owner === this.selfPid && pr.kind !== FRAG_INDEX) continue;
         const key = `s${pr.id}`;
         seen.add(key);
         let m = this.projMeshes.get(key);

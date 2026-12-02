@@ -1,7 +1,7 @@
 // Global gameplay & networking constants shared by client and server.
 
 export const GAME_NAME = 'SUPERSHOT';
-export const PROTOCOL_VERSION = 3;
+export const PROTOCOL_VERSION = 4;
 
 // Simulation runs at a fixed tick on both client (prediction) and server (authority).
 export const TICK_RATE = 60;
@@ -33,7 +33,10 @@ export const PLAYER = {
   slideSpeed: 12.2,
   slideTime: 0.85,
   slideFriction: 1.15,
-  slideCooldown: 0.55,
+  slideCooldown: 0.35,
+  hopBoost: 1.07, // slide-jump momentum gain
+  maxHopSpeed: 15.5,
+  landGrace: 0.12, // low friction right after landing so slides chain
   maxHealth: 100,
   regenDelay: 4.5,
   regenRate: 34,
@@ -49,7 +52,13 @@ export const BTN = {
   RELOAD: 32,
   MELEE: 64,
   INSPECT: 128,
+  AB1: 256,
+  AB2: 512,
+  AB3: 1024,
 };
+
+// Gun Game: every kill moves you to the next weapon; the last one is the knife.
+export const GUN_LADDER = ['vx9', 'wasp', 'breacher', 'helix', 'ripper', 'marksman', 'hydra', 'titan', 'longshot', 'phantom', 'judge', 'sidekick', 'knife'];
 
 export const MODES = {
   tdm: {
@@ -61,6 +70,11 @@ export const MODES = {
     id: 'ffa', name: 'FREE FOR ALL', short: 'FFA', teams: false,
     maxPlayers: 10, timeLimit: 420, scoreLimit: 25, respawn: 2.5,
     desc: 'Every player for themselves. First to the kill limit takes the crown.',
+  },
+  gun: {
+    id: 'gun', name: 'GUN GAME', short: 'GUN', teams: false, ladder: true,
+    maxPlayers: 8, timeLimit: 480, scoreLimit: GUN_LADDER.length, respawn: 1.5,
+    desc: 'Every kill swaps your gun for the next one. Win with a final knife kill.',
   },
 };
 

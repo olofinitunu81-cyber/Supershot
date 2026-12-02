@@ -241,3 +241,44 @@ test('jump pads launch players', () => {
 });
 
 void stepMovement;
+
+test('abilities: surge dashes, skyhop launches, cooldowns gate reuse, overdrive speeds up', async () => {
+  const { ABILITIES } = await import('../shared/abilities.js');
+  const w = flat();
+  const p = createPlayerState(5, { ...LOADOUT, abilities: ['surge', 'skyhop', 'overdrive'] });
+  assert.deepEqual(p.ab, ['surge', 'skyhop', 'overdrive']);
+  run(p, w, input(), 20);
+  const used = [];
+  const hooks = { ability: (_, id) => used.push(id) };
+  run(p, w, input({ mx: 1, buttons: BTN.AB1 }), 1, hooks);
+  assert.ok(p.vx > 15, `surge to the right (${p.vx})`);
+  assert.equal(p.abCd0, ABILITIES.surge.cd);
+  run(p, w, input({ mx: 1 }), 1, hooks);
+  run(p, w, input({ mx: 1, buttons: BTN.AB1 }), 1, hooks);
+  assert.deepEqual(used, ['surge'], 'cooldown blocks a second surge');
+  run(p, w, input(), 60);
+  run(p, w, input({ buttons: BTN.AB2 }), 1, hooks);
+  assert.ok(p.vy > 10 && !p.onGround, 'skyhop launches upward');
+  run(p, w, input(), 120);
+  run(p, w, input({ buttons: BTN.AB3 }), 1, hooks);
+  run(p, w, input({ mz: 1 }), 60);
+  assert.ok(Math.hypot(p.vx, p.vz) > PLAYER.walkSpeed * 1.2, 'overdrive raises move speed');
+  assert.deepEqual(used, ['surge', 'skyhop', 'overdrive']);
+});
+
+test('slide-jumping keeps and builds momentum (slide hop)', () => {
+  const w = flat();
+  const p = createPlayerState(6, LOADOUT);
+  run(p, w, input({ mz: 1, buttons: BTN.SPRINT }), 60);
+  const sprint = Math.hypot(p.vx, p.vz);
+  run(p, w, input({ mz: 1, buttons: BTN.SPRINT | BTN.CROUCH }), 6);
+  assert.ok(p.sliding);
+  run(p, w, input({ mz: 1, buttons: BTN.SPRINT | BTN.CROUCH | BTN.JUMP }), 1);
+  const hop = Math.hypot(p.vx, p.vz);
+  assert.ok(hop > sprint * 1.2, `slide jump faster than sprint (${hop.toFixed(1)} vs ${sprint.toFixed(1)})`);
+  // hold crouch through the landing: a new slide starts with the speed kept
+  let slid = false;
+  run(p, w, (i) => { if (p.sliding) slid = true; return input({ mz: 1, buttons: BTN.SPRINT | BTN.CROUCH }); }, 50);
+  assert.ok(slid, 'landing with crouch held chains into a slide');
+  assert.ok(Math.hypot(p.vx, p.vz) <= PLAYER.maxHopSpeed + 0.01);
+});

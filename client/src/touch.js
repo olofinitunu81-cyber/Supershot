@@ -3,6 +3,7 @@
 // drive the same input state as keyboard and mouse, so the game code is shared.
 import { input, TOUCH } from './input.js';
 import { S } from './state.js';
+import { ABILITIES } from '../../shared/abilities.js';
 
 const LOOK_GAIN = 2.6; // touch pixels → mouse counts
 const STICK_R = 56; // stick travel in px
@@ -28,6 +29,9 @@ class TouchControls {
   <button class="tc-b tc-reload" data-act="reload">RELOAD</button>
   <button class="tc-b tc-swap" data-act="swap">SWAP</button>
   <button class="tc-b tc-melee" data-act="melee">MELEE</button>
+  <button class="tc-b tc-ab tc-ab0" data-act="ability1"><span></span><em></em></button>
+  <button class="tc-b tc-ab tc-ab1" data-act="ability2"><span></span><em></em></button>
+  <button class="tc-b tc-ab tc-ab2" data-act="ability3"><span></span><em></em></button>
 </div>
 <div class="tc-top tc-match">
   <button class="tc-b tc-small" data-act="scoreboard">SCORES</button>
@@ -62,6 +66,31 @@ class TouchControls {
       const d = document.documentElement;
       if (!document.fullscreenElement && d.requestFullscreen) d.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
     }, { once: true });
+  }
+
+  /** Ability button labels and cooldowns (called every frame in a match; cheap when unchanged). */
+  setAbilities(ids, cds) {
+    if (!this.el) return;
+    if (!this.abBtns) this.abBtns = [0, 1, 2].map((i) => this.el.querySelector(`.tc-ab${i}`));
+    const key = ids.join(',');
+    if (key !== this.abKey) {
+      this.abKey = key;
+      ids.forEach((id, i) => {
+        const d = ABILITIES[id];
+        this.abBtns[i].querySelector('span').textContent = d ? d.name : '';
+        this.abBtns[i].style.setProperty('--ac', d ? d.color : '#19e6ff');
+      });
+    }
+    for (let i = 0; i < 3; i++) {
+      const v = Math.ceil((cds[i] || 0) * 10);
+      if (this.abCd && this.abCd[i] === v) continue;
+      (this.abCd ||= [])[i] = v;
+      const d = ABILITIES[ids[i]];
+      const b = this.abBtns[i];
+      b.classList.toggle('cooling', v > 0);
+      b.querySelector('em').textContent = v > 0 ? Math.ceil(cds[i]) : '';
+      b.style.setProperty('--p', d && v > 0 ? Math.min(1, cds[i] / d.cd) : 0);
+    }
   }
 
   _update() {

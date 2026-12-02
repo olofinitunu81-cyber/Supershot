@@ -24,7 +24,7 @@ class Input {
     const kd = (e) => {
       if (this._isTyping(e)) return;
       if (e.code === 'Tab' || (e.code === 'Space' && this.locked)) e.preventDefault();
-      if (this.locked && /^(Key[WASDCERFVQ]|Digit[1-9]|Space|ShiftLeft|ControlLeft|AltLeft)$/.test(e.code)) e.preventDefault();
+      if (this.locked && /^(Key[WASDCERFVQX]|Digit[1-9]|Space|ShiftLeft|ControlLeft|AltLeft)$/.test(e.code)) e.preventDefault();
       if (!this.down.has(e.code)) this.pressedQ.add(e.code);
       this.down.add(e.code);
       for (const l of this.listeners) l('keydown', e.code, e);

@@ -254,6 +254,12 @@ const RECIPES = {
   land: seq([0, footstep('concrete')], [0, tone('sine', 90, 40, 0.1, 0.4)]),
   slide: slide(1500, 500, 0.6, 0.35),
   pad: seq([0, tone('sine', 200, 900, 0.35, 0.4)], [0, slide(800, 3000, 0.3, 0.3)]),
+  surge: seq([0, slide(500, 2600, 0.24, 0.45)], [0, tone('sine', 140, 60, 0.22, 0.45)]),
+  skyhop: seq([0, tone('sine', 180, 1200, 0.34, 0.4)], [0.03, slide(900, 3400, 0.26, 0.3)]),
+  throw: seq([0, slide(1300, 500, 0.15, 0.32)], [0.05, click(900, 0.04, 0.5, 3)]),
+  heal: seq([0, chord([523, 784, 1047], 0.5, 'sine', 0.12, 0.05)], [0.12, tone('triangle', 1568, 1600, 0.3, 0.12)]),
+  overdrive: seq([0, tone('sawtooth', 110, 440, 0.4, 0.22)], [0.06, chord([660, 880, 1320], 0.35, 'square', 0.05)]),
+  pulse: seq([0, tone('sine', 1900, 280, 0.65, 0.32)], [0, tone('triangle', 950, 140, 0.65, 0.2)]),
   spawn: seq([0, tone('sine', 300, 1200, 0.4, 0.25)], [0.1, chord([660, 990], 0.4, 'triangle', 0.1)]),
   uiHover: tone('sine', 1400, 1500, 0.04, 0.08, 0.002),
   uiClick: seq([0, tone('square', 900, 880, 0.03, 0.08)], [0.03, tone('sine', 1500, 1500, 0.05, 0.12)]),
@@ -275,7 +281,7 @@ for (const m of MELEE) {
   RECIPES[`swing_${m.id}`] = whoosh(m.snd.whoosh, m.snd.hum || 0);
   RECIPES[`mhit_${m.id}`] = meleeHit(m.snd.impact);
 }
-const DURATIONS = { explosion: 2.2, victory: 1.8, defeat: 1.8, levelUp: 1.2, pump: 0.5, charge: 0.7, spinup: 0.8, slide: 0.7, stinger: 0.6, death: 0.8 };
+const DURATIONS = { pulse: 0.75, heal: 0.6, overdrive: 0.6, explosion: 2.2, victory: 1.8, defeat: 1.8, levelUp: 1.2, pump: 0.5, charge: 0.7, spinup: 0.8, slide: 0.7, stinger: 0.6, death: 0.8 };
 
 // ───────────── engine ─────────────
 class AudioEngine {

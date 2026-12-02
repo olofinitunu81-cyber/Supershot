@@ -2,10 +2,10 @@
 // commands, performs lag-compensated hit detection, manages scoring,
 // respawns, bots and end-of-match rewards.
 
-import { TICK_DT, SNAPSHOT_EVERY, MODES, MATCH, PLAYER, NO_TEAM, MAX_REWIND_MS } from '../shared/config.js';
+import { TICK_DT, SNAPSHOT_EVERY, MODES, MATCH, PLAYER, NO_TEAM, MAX_REWIND_MS, GUN_LADDER } from '../shared/config.js';
 import { getMap } from '../shared/maps/index.js';
 import { CollisionWorld, eyeHeight, stepProjectile } from '../shared/physics.js';
-import { createPlayerState, respawnState, simulateTick, shotDirections, shotSeed, currentDef } from '../shared/sim.js';
+import { createPlayerState, respawnState, refillAmmo, simulateTick, shotDirections, shotSeed, currentDef } from '../shared/sim.js';
 import { WEAPONS, falloff } from '../shared/weapons.js';
 import { rayPlayer, HIT_HEAD, HIT_LIMB } from '../shared/hitbox.js';
 import { Writer, encodeSnapshot, encodeShots, RF } from '../shared/protocol.js';
@@ -15,6 +15,7 @@ import { computeMatchRewards } from '../shared/progression.js';
 import { randomAvatar } from '../shared/avatar.js';
 import { mulberry32 } from '../shared/rng.js';
 import { getNav } from './nav.js';
+import { FRAG_DEF, PATCH } from '../shared/abilities.js';
 import { BotBrain, BOT_NAMES, randomBotLoadout } from './bots.js';
 
 const TICK_MS = 1000 / 60;
@@ -34,7 +35,7 @@ export class Match {
     this.code = opts.code || null;
     this.settings = {
       timeLimit: opts.timeLimit || this.mode.timeLimit,
-      scoreLimit: opts.scoreLimit || this.mode.scoreLimit,
+      scoreLimit: this.mode.ladder ? GUN_LADDER.length : (opts.scoreLimit || this.mode.scoreLimit),
       maxPlayers: opts.maxPlayers || this.mode.maxPlayers,
       bots: opts.bots ?? null, // null = auto-fill to maxPlayers
       botDifficulty: opts.botDifficulty || 'easy', // quick play: forgiving bots
@@ -121,6 +122,7 @@ export class Match {
       shot: (p, def, seq, spread) => this._onShot(mp, def, seq, spread),
       melee: (p, def) => this._onMelee(mp, def),
       fall: () => this._kill(mp, null, null, false, 'fall'),
+      ability: (p, id) => this._onAbility(mp, id),
     };
     if (mp.bot) mp.brain = new BotBrain(mp, this, this.settings.botDifficulty);
     this.players.set(pid, mp);
@@ -283,6 +285,10 @@ export class Match {
 
     // regen + history
     for (const mp of this.players.values()) {
+      if (mp.healLeft > 0) {
+        if (!mp.alive) mp.healLeft = 0;
+        else { const h = Math.min(mp.healLeft, (PATCH.amount / PATCH.time) * TICK_DT); mp.healLeft -= h; mp.health = Math.min(PLAYER.maxHealth, mp.health + h); }
+      }
       if (mp.alive && mp.health < PLAYER.maxHealth && this.time - mp.lastDamageAt > PLAYER.regenDelay * 1000) {
         mp.health = Math.min(PLAYER.maxHealth, mp.health + PLAYER.regenRate * TICK_DT);
       }
@@ -344,7 +350,25 @@ export class Match {
     }
   }
 
+  /** Gun Game: the weapons for the player's current ladder step. */
+  _ggLoadout(mp) {
+    const w = GUN_LADDER[Math.min(GUN_LADDER.length - 1, mp.gg || 0)];
+    const melee = WEAPONS[w].kind === 'melee';
+    return { primary: w, secondary: w, melee: melee ? w : 'knife', abilities: mp.loadout.abilities };
+  }
+
+  _ggAdvance(mp) {
+    const lo = this._ggLoadout(mp);
+    const s = mp.sim;
+    s.slots[0].id = lo.primary; s.slots[1].id = lo.secondary; s.slots[2].id = lo.melee;
+    refillAmmo(s);
+    s.slot = 0; s.switchT = 0.3; s.reloadT = 0; s.fireCd = 0; s.burstLeft = 0; s.chargeT = 0; s.spin = 0;
+    s.quickMelee = false; s.adsT = 0; s.meleeT = 0; s.meleeHitT = -1;
+    if (mp.client) mp.client.send({ t: 'gg', lvl: mp.gg, w: lo.primary });
+  }
+
   _scoreRows() {
+    if (this.mode.ladder) return [...this.players.values()].map((p) => [p.pid, p.gg || 0, p.stats.deaths, p.stats.kills, p.stats.score, p.bot ? 0 : Math.round(p.ping), p.stats.damage | 0]);
     return [...this.players.values()].map((p) => [p.pid, p.stats.kills, p.stats.deaths, p.stats.assists, p.stats.score, p.bot ? 0 : Math.round(p.ping), p.stats.damage | 0]);
   }
 
@@ -411,13 +435,14 @@ export class Match {
       const free = points.filter((sp) => ![...this.players.values()].some((o) => o !== mp && o.alive && Math.hypot(o.sim.x - sp.x, o.sim.z - sp.z) < 1));
       if (free.length) best = free[Math.floor(this.rng() * free.length)];
     }
-    respawnState(mp.sim, best, mp.loadout);
+    respawnState(mp.sim, best, this.mode.ladder ? this._ggLoadout(mp) : mp.loadout);
     mp.sim.alive = true;
     mp.alive = true;
     mp.health = PLAYER.maxHealth;
     mp.protectUntil = this.time + PLAYER.spawnProtect * 1000;
     mp.lastDamageAt = -1e9;
     mp.damageFrom.clear();
+    if (this.mode.ladder && mp.client) mp.client.send({ t: 'gg', lvl: mp.gg || 0, w: GUN_LADDER[mp.gg || 0] });
     mp.history.fill(undefined);
     if (mp.brain) mp.brain.onSpawn();
     this._broadcastJSON({ t: 'spawn', pid: mp.pid, x: best.x, y: best.y, z: best.z, yaw: mp.sim.yaw });
@@ -452,6 +477,26 @@ export class Match {
       x: older.x + (newest.x - older.x) * a, y: older.y + (newest.y - older.y) * a, z: older.z + (newest.z - older.z) * a,
       yaw: older.yaw + dyaw * a, crouched: a < 0.5 ? older.crouched : newest.crouched, alive: mp.alive,
     };
+  }
+
+  _onAbility(mp, id) {
+    // everyone else sees / hears it
+    this._broadcastJSON({ t: 'ab', p: mp.pid, a: id }, mp);
+    const p = mp.sim;
+    if (id === 'frag') {
+      mp.protectUntil = 0;
+      const d = dirFromAngles(p.yaw, Math.min(1.2, p.pitch + 0.14));
+      const pr = FRAG_DEF.projectile;
+      const ey = p.y + eyeHeight(p);
+      this.projectiles.push({
+        id: this.nextProj = (this.nextProj % 65000) + 1, owner: mp.pid, def: FRAG_DEF, seq: -1,
+        x: p.x + d[0] * 0.6, y: ey + d[1] * 0.6 - 0.15, z: p.z + d[2] * 0.6,
+        vx: d[0] * pr.speed + p.vx * 0.4, vy: d[1] * pr.speed + 1.5, vz: d[2] * pr.speed + p.vz * 0.4,
+        gravity: pr.gravity, radius: pr.radius, life: pr.life, age: 0,
+      });
+    } else if (id === 'patch') {
+      mp.healLeft = PATCH.amount;
+    }
   }
 
   _onShot(mp, def, seq, spread) {
@@ -684,16 +729,24 @@ export class Match {
     });
     this.scoreDirty = true;
     if (killer && killer.brain) killer.brain.onKill(victim);
+    // gun game: the killer moves up the ladder (a knifed victim drops one step)
+    if (this.mode.ladder && killer && killer !== victim && this.phase === 'live') {
+      if (def && def.kind === 'melee' && victim.gg > 0) victim.gg--;
+      killer.gg = (killer.gg || 0) + 1;
+      if (killer.gg >= GUN_LADDER.length) { killer.gg = GUN_LADDER.length; this.scoreDirty = true; this._end('score'); return; }
+      this._ggAdvance(killer);
+    }
     // score limit
     if (killer && killer !== victim) {
       if (this.teams && this.teamScores[killer.team] >= this.settings.scoreLimit) this._end('score');
-      else if (!this.teams && killer.stats.kills >= this.settings.scoreLimit) this._end('score');
+      else if (!this.teams && !this.mode.ladder && killer.stats.kills >= this.settings.scoreLimit) this._end('score');
     }
   }
 
   // ───────────────────────── end of match ─────────────────────────
 
   _ranking() {
+    if (this.mode.ladder) return [...this.players.values()].sort((a, b) => (b.gg || 0) - (a.gg || 0) || b.stats.kills - a.stats.kills || a.stats.deaths - b.stats.deaths);
     return [...this.players.values()].sort((a, b) => b.stats.kills - a.stats.kills || b.stats.score - a.stats.score || a.stats.deaths - b.stats.deaths);
   }
 

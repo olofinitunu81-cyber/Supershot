@@ -1,4 +1,5 @@
 // SUPERSHOT weapon catalogue — 20 guns + 10 melee weapons.
+import { FRAG_DEF } from './abilities.js';
 // All numbers are authoritative on the server; the client uses the same table
 // for prediction, viewmodels, sounds and UI stats.
 //
@@ -349,6 +350,7 @@ export function getWeapon(id) {
 }
 
 export function weaponByIndex(i) {
+  if (i === FRAG_DEF.index) return FRAG_DEF;
   return WEAPON_LIST[i] || null;
 }
 

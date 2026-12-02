@@ -7,6 +7,9 @@ import { WEAPONS, fireInterval } from './weapons.js';
 import { stepMovement, eyeHeight } from './physics.js';
 import { mulberry32, hashInts } from './rng.js';
 import { DEG, TAU, clamp, lerp } from './math.js';
+import { ABILITIES, sanitizeAbilities, SURGE_SPEED, SURGE_TIME, SKYHOP_VEL, OVERDRIVE_TIME } from './abilities.js';
+
+const CD_KEYS = ['abCd0', 'abCd1', 'abCd2'];
 
 export const SLOT_NAMES = ['primary', 'secondary', 'melee'];
 
@@ -50,6 +53,9 @@ export function createPlayerState(id, loadout) {
     sinceFire: 9,
     sprintOut: 0,
     shotSeq: 0,
+    // abilities: ids, per-slot cooldowns, held keys (bit mask), overdrive / dash timers
+    ab: sanitizeAbilities(loadout.abilities),
+    abCd0: 0, abCd1: 0, abCd2: 0, abHeld: 0, odT: 0, dashT: 0, landT: 0,
   };
   refillAmmo(p);
   return p;
@@ -71,7 +77,9 @@ export function respawnState(p, spawn, loadout) {
   p.alive = true;
   if (loadout) {
     p.slots[0].id = loadout.primary; p.slots[1].id = loadout.secondary; p.slots[2].id = loadout.melee;
+    p.ab = sanitizeAbilities(loadout.abilities);
   }
+  p.abCd0 = 0; p.abCd1 = 0; p.abCd2 = 0; p.odT = 0; p.dashT = 0; p.landT = 0;
   refillAmmo(p);
   p.slot = 0; p.switchT = 0.35; p.fireCd = 0; p.reloadT = 0; p.burstLeft = 0; p.chargeT = 0; p.spin = 0;
   p.bloom = 0; p.adsT = 0; p.meleeT = 0; p.meleeHitT = -1; p.quickMelee = false; p.returnSlot = 0;
@@ -182,6 +190,27 @@ const _mev = {};
  *  { mx, mz, yaw, pitch, buttons, slot }
  * ctx: { world, map, dt, frozen, hooks }
  */
+/** Movement-side effects of an ability (the server adds grenades / healing via hooks). */
+function useAbility(p, id, inp) {
+  if (id === 'surge') {
+    let mx = inp.mx || 0, mz = inp.mz || 0;
+    const l = Math.hypot(mx, mz);
+    const sy = Math.sin(p.yaw), cy = Math.cos(p.yaw);
+    let dx = -sy, dz = -cy;
+    if (l > 0.1) { mx /= l; mz /= l; dx = -sy * mz + cy * mx; dz = -cy * mz - sy * mx; }
+    p.vx = dx * SURGE_SPEED; p.vz = dz * SURGE_SPEED; p.vy = 0;
+    p.dashT = SURGE_TIME;
+    p.sliding = false;
+  } else if (id === 'skyhop') {
+    p.vy = SKYHOP_VEL;
+    p.onGround = false;
+    p.sliding = false;
+    p.jumpBuf = 0;
+  } else if (id === 'overdrive') {
+    p.odT = OVERDRIVE_TIME;
+  }
+}
+
 export function simulateTick(p, inp, ctx) {
   const { world, map, dt, hooks } = ctx;
   if (!p.alive) return null;
@@ -233,10 +262,29 @@ export function simulateTick(p, inp, ctx) {
   else if (adsBtn && canAds) p.adsT = Math.min(1, p.adsT + dt / def.ads.time);
   else p.adsT = Math.max(0, p.adsT - (dt / def.ads.time) * 1.4);
 
+  // ── abilities ──
+  for (const k of CD_KEYS) if (p[k] > 0) p[k] = Math.max(0, p[k] - dt);
+  if (p.odT > 0) p.odT = Math.max(0, p.odT - dt);
+  if (p.dashT > 0) p.dashT = Math.max(0, p.dashT - dt);
+  const abBits = (btn >> 8) & 7;
+  const abPressed = abBits & ~(p.abHeld | 0);
+  p.abHeld = abBits;
+  if (abPressed) {
+    for (let i = 0; i < 3; i++) {
+      if (!(abPressed & (1 << i))) continue;
+      const id = p.ab && p.ab[i];
+      const ab = ABILITIES[id];
+      if (!ab || p[CD_KEYS[i]] > 0) continue;
+      p[CD_KEYS[i]] = ab.cd;
+      useAbility(p, id, inp);
+      if (hooks && hooks.ability) hooks.ability(p, id);
+    }
+  }
+
   // ── movement ──
   const wantsFire = fire && isGun && (s.mag > 0 || def.fire === 'spin');
   const mev = stepMovement(p, inp, world, map, dt, {
-    moveMul: def.moveMul * (def.fire === 'spin' && p.spin > 0.1 ? 0.85 : 1) * (p.chargeT > 0 ? 0.85 : 1),
+    moveMul: def.moveMul * (def.fire === 'spin' && p.spin > 0.1 ? 0.85 : 1) * (p.chargeT > 0 ? 0.85 : 1) * (p.odT > 0 ? 1.25 : 1),
     adsT: p.adsT,
     wantsFire: wantsFire || (def.fire === 'spin' && adsBtn),
     noSprint: p.reloadT > 0 && def.fire === 'spin',
@@ -286,7 +334,7 @@ export function simulateTick(p, inp, ctx) {
       p.fireCd = Math.max(p.fireCd, 0.1);
       hooks && hooks.sound && hooks.sound(p, 'reloadEnd', def, 0);
     } else {
-      p.reloadT -= dt;
+      p.reloadT -= dt * (p.odT > 0 ? 1.5 : 1);
       if (p.reloadT <= 0) {
         if (def.shell) {
           if (s.reserve > 0 && s.mag < def.mag) { s.mag++; s.reserve--; }
@@ -408,6 +456,7 @@ export function simulateTick(p, inp, ctx) {
 export const RECON_FLOATS = [
   'x', 'y', 'z', 'vx', 'vy', 'vz', 'slideT', 'slideCd', 'padCd', 'jumpBuf', 'switchT', 'fireCd', 'reloadT',
   'chargeT', 'spin', 'bloom', 'adsT', 'meleeT', 'meleeHitT', 'trigBuf', 'sinceFire', 'sprintOut',
+  'abCd0', 'abCd1', 'abCd2', 'abHeld', 'odT', 'dashT', 'landT',
 ];
 
 export function packFlags(p) {

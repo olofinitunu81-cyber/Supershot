@@ -35,6 +35,7 @@ function QuickPlay() {
       {notLeader && <div class="note">You're in a party — the party leader starts matchmaking for everyone.</div>}
       <ModeCard mode="tdm" disabled={notLeader || mm.state === 'searching'} onClick={() => queue('tdm')} />
       <ModeCard mode="ffa" disabled={notLeader || mm.state === 'searching'} onClick={() => queue('ffa')} />
+      <ModeCard mode="gun" disabled={notLeader || mm.state === 'searching'} onClick={() => queue('gun')} />
       {mm.state === 'searching' && (
         <div class="searching-card">
           <div class="mm-spinner big" />
@@ -51,25 +52,39 @@ function QuickPlay() {
   );
 }
 
+const P2P = () => (typeof window !== 'undefined' && window.__SUPERSHOT_LOCAL__ && window.__SUPERSHOT_LOCAL__.p2p) || null;
+
 function PrivateMatch() {
   const [code, setCode] = useState('');
+  const joining = S.p2pJoin.value;
+  const online = !!P2P();
   return (
     <div class="private">
       <div class="pm-card">
         <h3><Icon name="plus" /> CREATE PRIVATE MATCH</h3>
-        <p class="muted">Pick the mode, map, limits and bots. Share the 6-character code with friends.</p>
+        <p class="muted">{online ? 'Your game hosts the match. Friends with SUPERSHOT open join with your 6-character code, from anywhere.' : 'Pick the mode, map, limits and bots. Share the 6-character code with friends.'}</p>
         <Btn icon="plus" onClick={() => net.send({ t: 'room.create', settings: { mode: 'tdm', map: 'random' } })}>CREATE ROOM</Btn>
       </div>
       <div class="pm-card">
         <h3><Icon name="door" /> JOIN WITH CODE</h3>
-        <form class="code-form" onSubmit={(e) => { e.preventDefault(); if (code.trim().length >= 4) net.send({ t: 'room.join', code: code.trim().toUpperCase() }); }}>
+        <form class="code-form" onSubmit={(e) => { e.preventDefault(); if (code.trim().length >= 4) app.joinOnline(code.trim().toUpperCase()); }}>
           <input class="code-input" value={code} maxLength={6} placeholder="ABC123" onInput={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} />
-          <Btn type="submit" disabled={code.length < 6}>JOIN</Btn>
+          <Btn type="submit" disabled={code.length < 6 || !!joining}>{joining ? 'CONNECTING…' : 'JOIN'}</Btn>
         </form>
+        {online && <p class="muted small">Joins your friend's game directly over the internet.</p>}
       </div>
       <div class="pm-card muted small">Private matches award 50% credits and XP. Bot eliminations award reduced rewards everywhere.</div>
     </div>
   );
+}
+
+function OnlineStatus() {
+  const host = S.p2pHost.value, visit = S.p2pJoin.value;
+  if (visit && visit.status === 'connected') return <div class="p2p-status ok"><i />PLAYING IN YOUR FRIEND'S GAME · <button class="link" onClick={() => app.leaveOnline()}>LEAVE</button></div>;
+  if (!host) return null;
+  if (host.status === 'online') return <div class="p2p-status ok"><i />OPEN TO FRIENDS ONLINE{host.guests ? ` · ${host.guests} CONNECTED` : ''}</div>;
+  if (host.status === 'connecting') return <div class="p2p-status"><i />OPENING TO FRIENDS…</div>;
+  return <div class="p2p-status err"><i />{host.error === 'unavailable-id' ? 'CODE IN USE ONLINE: LEAVE AND CREATE A NEW ROOM' : 'OFFLINE: FRIENDS CAN\'T JOIN RIGHT NOW (NO INTERNET?)'}</div>;
 }
 
 function RoomView({ room }) {
@@ -86,10 +101,11 @@ function RoomView({ room }) {
         <span>ROOM CODE</span>
         <button class="room-code" onClick={copy} title="Copy code">{room.code}</button>
         <small>{room.members.length}/{s.maxPlayers} PLAYERS · {room.inMatch ? 'MATCH IN PROGRESS' : 'WAITING'}</small>
+        <OnlineStatus />
       </div>
       <div class="room-grid">
         <div class="room-settings">
-          <Choice label="MODE" value={s.mode} options={[{ v: 'tdm', label: 'TEAM DEATHMATCH' }, { v: 'ffa', label: 'FREE FOR ALL' }]} onChange={(v) => isHost && set({ mode: v })} />
+          <Choice label="MODE" value={s.mode} options={[{ v: 'tdm', label: 'TEAM DEATHMATCH' }, { v: 'ffa', label: 'FREE FOR ALL' }, { v: 'gun', label: 'GUN GAME' }]} onChange={(v) => isHost && set({ mode: v })} />
           <Choice label="MAP" value={s.map} options={maps} onChange={(v) => isHost && set({ map: v })} />
           <Slider label="TIME LIMIT" min={2} max={20} step={1} value={s.timeLimit} format={(v) => `${v} MIN`} onChange={(v) => isHost && set({ timeLimit: v })} />
           <Slider label="SCORE LIMIT" min={5} max={150} step={5} value={s.scoreLimit} format={(v) => `${v}`} onChange={(v) => isHost && set({ scoreLimit: v })} />

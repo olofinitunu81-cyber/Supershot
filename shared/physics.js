@@ -300,13 +300,15 @@ export function stepMovement(p, inp, world, map, dt, opts, ev) {
   if (p.jumpBuf > 0) p.jumpBuf -= dt;
   if (p.slideCd > 0) p.slideCd -= dt;
   if (p.padCd > 0) p.padCd -= dt;
+  if (p.landT > 0) p.landT -= dt;
 
   const hs = Math.hypot(p.vx, p.vz);
   const sprintBtn = (btn & BTN.SPRINT) !== 0;
   const wantsSprint = sprintBtn && mz > 0.1 && !opts.wantsFire && opts.adsT < 0.35 && !opts.noSprint;
 
-  // slide start
-  if (crouchPressed && p.onGround && !p.sliding && p.slideCd <= 0 && (p.sprinting || hs > P.walkSpeed * 1.1) && hs > P.walkSpeed * 0.8) {
+  // slide start (pressing crouch, or holding it as you land with speed: slide-hop chains)
+  const slideLand = crouchBtn && p.landT > 0 && hs > P.walkSpeed * 1.05;
+  if ((crouchPressed || slideLand) && p.onGround && !p.sliding && p.slideCd <= 0 && (p.sprinting || hs > P.walkSpeed * 1.1) && hs > P.walkSpeed * 0.8) {
     p.sliding = true;
     p.slideT = P.slideTime;
     let dx = hs > 0.5 ? p.vx / hs : wx, dz = hs > 0.5 ? p.vz / hs : wz;
@@ -339,10 +341,20 @@ export function stepMovement(p, inp, world, map, dt, opts, ev) {
     p.vy = P.jumpVel;
     p.onGround = false;
     ev.jumped = true;
-    if (p.sliding) { p.sliding = false; p.slideCd = P.slideCooldown; }
+    if (p.sliding) {
+      // slide-jump keeps (and slightly builds) momentum
+      p.sliding = false;
+      p.slideCd = 0.12;
+      const h = Math.hypot(p.vx, p.vz);
+      if (h > 0.1) { const k = Math.min(P.maxHopSpeed, h * P.hopBoost) / h; p.vx *= k; p.vz *= k; }
+    }
   }
+  const dashing = p.dashT > 0;
 
-  if (p.onGround) {
+  if (dashing) {
+    // surge: hold the burst velocity, no friction or gravity
+    p.vy = 0;
+  } else if (p.onGround) {
     if (p.sliding) {
       applyFriction(p, P.slideFriction, dt);
       if (hasInput) {
@@ -358,7 +370,7 @@ export function stepMovement(p, inp, world, map, dt, opts, ev) {
         p.slideCd = P.slideCooldown;
       }
     } else {
-      applyFriction(p, P.friction, dt);
+      applyFriction(p, p.landT > 0 ? P.friction * 0.25 : P.friction, dt);
       if (hasInput) accelerate(p, wx, wz, speed, P.accel, dt);
     }
   } else {
@@ -372,7 +384,7 @@ export function stepMovement(p, inp, world, map, dt, opts, ev) {
   }
 
   // gravity
-  if (!p.onGround) p.vy -= P.gravity * dt;
+  if (!p.onGround && !dashing) p.vy -= P.gravity * dt;
   else if (p.vy < 0) p.vy = 0;
 
   const wasGround = p.onGround;
@@ -384,7 +396,7 @@ export function stepMovement(p, inp, world, map, dt, opts, ev) {
   if (_mv.hitZ) p.vz = 0;
 
   if (_mv.hitY && dy < 0) {
-    if (!wasGround) ev.landed = true;
+    if (!wasGround) { ev.landed = true; p.landT = P.landGrace; }
     p.onGround = true;
     if (p.vy < 0) p.vy = 0;
   } else if (_mv.hitY && dy > 0) {

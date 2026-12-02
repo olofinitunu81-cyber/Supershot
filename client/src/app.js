@@ -17,6 +17,11 @@ function getToken() { try { return localStorage.getItem(TOKEN_KEY); } catch { re
 function setToken(t) { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch { /* storage unavailable */ } }
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+// peer-to-peer play (single-file edition only)
+const p2p = () => (typeof window !== 'undefined' && window.__SUPERSHOT_LOCAL__ && window.__SUPERSHOT_LOCAL__.p2p) || null;
+const PENDING_KEY = 'supershot.p2p.rewards';
+function readPending() { try { return JSON.parse(localStorage.getItem(PENDING_KEY) || '[]') || []; } catch { return []; } }
+function writePending(list) { try { if (list.length) localStorage.setItem(PENDING_KEY, JSON.stringify(list.slice(-20))); else localStorage.removeItem(PENDING_KEY); } catch { /* storage unavailable */ } }
 
 class App {
   constructor() {
@@ -66,6 +71,7 @@ class App {
       if (this.match) this._endMatch();
     });
     net.on('hello', () => {
+      if (net.remote) { net.send({ t: 'p2p.join', profile: net.remote.profile }); return; }
       const token = getToken();
       if (token) { S.loading.value = { progress: 0.6, text: 'SIGNING IN' }; net.send({ t: 'resume', token }); }
       else S.screen.value = 'auth';
@@ -91,7 +97,21 @@ class App {
       toast(`${m.fromName} invited you to their party`, 'invite', 6000);
       audio.ui('uiNotify');
     });
-    net.on('room', (m) => { S.room.value = m.room; if (m.room && S.panel.value !== 'play' && !this.match) this.openPanel('play'); });
+    net.on('room', (m) => {
+      S.room.value = m.room;
+      if (m.room && S.panel.value !== 'play' && !this.match) this.openPanel('play');
+      const P = p2p();
+      // our own room: open it to friends; a friend's room we left: go back to our game
+      if (P && !net.remote) P.host(m.room && S.profile.value && m.room.host === S.profile.value.id ? m.room.code : null);
+      if (net.remote) { if (m.room) this.joinedRoom = true; else if (this.joinedRoom) this.leaveOnline(); }
+    });
+    net.on('match.end', (m) => { if (net.remote && m.you && m.you.summary) writePending([...readPending(), m.you.summary]); });
+    net.on('remote.lost', () => {
+      this.joinedRoom = false;
+      S.p2pJoin.value = null;
+      S.room.value = null;
+      toast('Disconnected from your friend\'s game.', 'error', 5000);
+    });
     net.on('mm.status', (m) => { S.mm.value = m; });
     net.on('online', (m) => { S.online.value = m.n; });
     net.on('notify', (m) => { toast(m.text, 'info'); audio.ui('uiNotify'); });
@@ -113,10 +133,23 @@ class App {
   }
 
   async _onAuth(m) {
-    setToken(m.token);
+    if (!net.remote) setToken(m.token);
     S.profile.value = m.profile;
     S.online.value = m.online;
-    if (this.lobby) { S.screen.value = this.match ? 'match' : 'lobby'; return; }
+    if (net.remote) {
+      // inside a friend's game: go straight to their room
+      S.p2pJoin.value = { code: net.remote.code, status: 'connected' };
+      net.send({ t: 'room.join', code: net.remote.code });
+    } else {
+      S.p2pJoin.value = null;
+      const pending = readPending();
+      if (pending.length) { net.send({ t: 'p2p.rewards', list: pending }); writePending([]); }
+    }
+    if (this.lobby) {
+      S.screen.value = this.match ? 'match' : 'lobby';
+      if (!this.match) this.lobby.refreshSelf();
+      return;
+    }
     S.screen.value = 'boot';
     S.loading.value = { progress: 0.7, text: 'BUILDING HANGAR' };
     await nextFrame();
@@ -130,6 +163,40 @@ class App {
     }
     net.send({ t: 'lb.get', board: 'xp' });
     if (this.pendingMatch) { const pm = this.pendingMatch; this.pendingMatch = null; this._startMatch(pm); }
+  }
+
+  // ───────────── playing in a friend's game (peer-to-peer) ─────────────
+  async joinOnline(code) {
+    const P = p2p();
+    if (!P) { net.send({ t: 'room.join', code }); return; }
+    if (S.p2pJoin.value) return;
+    S.p2pJoin.value = { code, status: 'connecting' };
+    try {
+      const sock = await P.join(code);
+      P.stop(); // stop hosting our own room while we visit
+      const p = S.profile.value;
+      this.joinedRoom = false;
+      if (this.match) this._endMatch();
+      net.switchTo(sock, { code, profile: { username: p.username, avatar: p.avatar, loadout: p.loadout, camos: p.camos, inventory: p.inventory, xp: p.xp } });
+    } catch (e) {
+      S.p2pJoin.value = null;
+      const why = e && e.message;
+      const inClaude = location.protocol !== 'file:' && /claude/i.test(location.hostname);
+      toast(why === 'not-found' ? 'No game is open with that code. Check the code with your friend.'
+        : inClaude ? 'Online play needs the downloaded game file: open supershot.html in your browser.'
+          : why === 'unsupported' ? 'This browser can\'t connect to friends. Try Chrome, Edge, Firefox or Safari.'
+            : 'Couldn\'t reach your friend\'s game. Check your connection and try again.', 'error', 7000);
+      audio.ui('uiError');
+    }
+  }
+
+  leaveOnline() {
+    if (!net.remote) return;
+    this.joinedRoom = false;
+    S.p2pJoin.value = null;
+    if (this.match) this._endMatch();
+    S.room.value = null;
+    net.switchTo(null);
   }
 
   // ───────────── auth actions ─────────────

@@ -12,7 +12,7 @@ self.onmessage = (e) => {
   if (m.type === 'init') {
     if (m.small) useSmallMatches();
     globalThis.__SUPERSHOT_DB__ = { init: m.db, save: (json) => self.postMessage({ type: 'db', json }) };
-    server = new GameServer({ quiet: true, dbFile: 'local' });
+    server = new GameServer({ quiet: true, dbFile: 'local', p2p: true });
     server._startLoops();
     self.postMessage({ type: 'ready' });
   } else if (m.type === 'open') {
