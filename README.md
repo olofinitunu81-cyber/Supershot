@@ -85,6 +85,15 @@ respects `X-Forwarded-For` and exposes `GET /healthz`.
 - Spawn protection, health regeneration, assists, multi-kills, streaks, first blood, revenge,
   scavenger ammo, fall deaths, explosion knockback.
 
+### Movement & abilities
+- Slide-jumping keeps and builds speed: sprint, slide, jump out of the slide, and hold crouch
+  as you land to chain the next slide.
+- Three abilities per loadout, picked in the Armory and fired with `Q` / `E` / `X` (on-screen
+  buttons on phones): **Surge** (dash), **Skyhop** (high launch), **Frag** (grenade),
+  **Patch** (heal), **Overdrive** (speed and reload boost) and **Pulse** (see enemies through walls).
+- **Gun Game** mode: every kill moves you to the next of 13 weapons; a knife kill on the last
+  step wins.
+
 ### Online multiplayer
 - **Authoritative server** at 60 Hz. Clients send compact binary input commands; the server
   simulates every player with the same shared movement and weapon code.
@@ -139,6 +148,19 @@ Team maps are rotationally symmetric for balance. Every spawn is validated as re
 
 ---
 
+## Single-file edition (no install)
+
+```bash
+node scripts/build-single.mjs
+```
+
+This writes `dist-single/supershot.html`: one file that plays in any modern browser,
+double-clicked from disk. The game server runs in a Web Worker inside the page, against bots.
+To play with friends, create a private room: your game hosts it and friends with the same
+file join with the room code. Players connect directly over WebRTC; a public PeerJS server is
+used only to find each other. Some strict networks (certain mobile carriers or company
+firewalls) block direct connections.
+
 ## Controls
 
 | Action | Default |
@@ -147,6 +169,7 @@ Team maps are rotationally symmetric for balance. Every spawn is validated as re
 | Sprint / Crouch & slide | `Shift` / `C` |
 | Fire / Aim | Left / right mouse |
 | Reload / Quick melee / Inspect | `R` / `V` / `F` |
+| Abilities | `Q` / `E` / `X` |
 | Weapons | `1` `2` `3` or mouse wheel |
 | Scoreboard / Chat / Team chat | `Tab` / `Enter` / `Y` |
 | Lobby: interact / emotes | `E` / `1`–`8` |
